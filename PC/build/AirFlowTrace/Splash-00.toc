@@ -1,10 +1,10 @@
 ('C:\\inWork\\34_Mecal\\FESTO_MONITOR\\FestoMonitorProject\\PC\\splash.jpg',
  'C:\\inWork\\34_Mecal\\FESTO_MONITOR\\FestoMonitorProject\\PC\\build\\AirFlowTrace\\Splash-00.res',
  'C:\\inWork\\34_Mecal\\FESTO_MONITOR\\FestoMonitorProject\\PC\\build\\AirFlowTrace\\Splash-00_script.tcl',
- None,
+ (20, 20),
  12,
  'TkDefaultFont',
- 'black',
+ 'white',
  'Initializing',
  True,
  False,
@@ -61,6 +61,19 @@
  '[expr {$image_width / 2}] \\\n'
  '[expr {$image_height / 2}] \\\n'
  '-image splash_image\n'
+ 'font create myFont {*}[font actual TkDefaultFont]\n'
+ 'font configure myFont -size 12\n'
+ '.root.canvas create text \\\n'
+ '20 \\\n'
+ '20 \\\n'
+ '-fill white \\\n'
+ '-justify center \\\n'
+ '-font myFont \\\n'
+ '-tag vartext \\\n'
+ '-anchor sw\n'
+ 'trace variable status_text w \\\n'
+ '[list canvas_text_update .root.canvas vartext]\n'
+ 'set status_text "Initializing"\n'
  'wm attributes . -transparentcolor magenta\n'
  '.root.canvas configure -background magenta\n'
  'pack .root\n'
@@ -91,7 +104,9 @@
   ('zlib1.dll',
    'C:\\Users\\loris\\AppData\\Local\\Programs\\Python\\Python313\\DLLs\\zlib1.dll',
    'BINARY'),
-  ('VCRUNTIME140.dll', 'C:\\WINDOWS\\system32\\VCRUNTIME140.dll', 'BINARY'),
+  ('VCRUNTIME140.dll',
+   'C:\\Users\\loris\\.platformio\\python3\\VCRUNTIME140.dll',
+   'BINARY'),
   ('_tk_data\\license.terms',
    'C:\\Users\\loris\\AppData\\Local\\Programs\\Python\\Python313\\tcl\\tk8.6\\license.terms',
    'DATA'),

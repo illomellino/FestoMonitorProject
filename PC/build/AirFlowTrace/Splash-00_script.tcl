@@ -48,6 +48,19 @@ canvas .root.canvas \
 [expr {$image_width / 2}] \
 [expr {$image_height / 2}] \
 -image splash_image
+font create myFont {*}[font actual TkDefaultFont]
+font configure myFont -size 12
+.root.canvas create text \
+20 \
+20 \
+-fill white \
+-justify center \
+-font myFont \
+-tag vartext \
+-anchor sw
+trace variable status_text w \
+[list canvas_text_update .root.canvas vartext]
+set status_text "Initializing"
 wm attributes . -transparentcolor magenta
 .root.canvas configure -background magenta
 pack .root

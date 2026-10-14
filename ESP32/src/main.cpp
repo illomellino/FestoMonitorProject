@@ -1,5 +1,5 @@
 /*
-  ESP32 + ADS1115 - Lettura 2x Vdc (Pressione + Portata)
+  ESP32 + ADS1115 - Lettura 2x Vdc - DS18B20 (Pressione + Portata + Temperatura)
   ------------------------------------------------------
   Input segnale: 0.6 Vdc … 3.3 Vdc
   Invia dati via seriale USB a 115200 baud
@@ -14,24 +14,32 @@
 
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 
 Adafruit_ADS1115 ads;
 
-// ------------------------------------------------------------------
-// Range fisici dei sensori (modifica in base ai datasheet)
-const float PRESSURE_MIN = 0.0;     // bar   @ 0.6 V
-const float PRESSURE_MAX = 16.0;    // bar   @ 3.3 V
-const float FLOW_MIN     = 0.0;     // Nl/min @ 0.6 V
-const float FLOW_MAX     = 3000.0;  // Nl/min @ 3.3 V
+#define ONE_WIRE_BUS 14
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+													
+													 
+													 
 
-// Soglie di validità del segnale elettrico
-const float V_MIN_VALID  = 0.50;    // sotto questa soglia → fault cavo
-const float V_MAX_VALID  = 3.40;    // sopra questa soglia → overrange
-const float V_SCALE_MIN_F  = 0.595;    // zero strumento flusso
-const float V_SCALE_MAX_F  = 2.97;    // fondo scala strumento flusso
-const float V_SCALE_MIN_P  = 0.578;    // zero strumento pressione
-const float V_SCALE_MAX_P  = 2.905;    // fondo scala strumento pressione
-const unsigned long SEND_INTERVAL = 100;   // 10 Hz
+// Range e soglie (invariati)
+const float PRESSURE_MIN = 0.0;
+const float PRESSURE_MAX = 16.0;
+const float FLOW_MIN     = 0.0;
+const float FLOW_MAX     = 3000.0;
+
+const float V_MIN_VALID    = 0.50;
+const float V_MAX_VALID    = 3.40;
+const float V_SCALE_MIN_F  = 0.595;
+const float V_SCALE_MAX_F  = 2.97;
+const float V_SCALE_MIN_P  = 0.578;
+const float V_SCALE_MAX_P  = 2.905;
+
+const unsigned long SEND_INTERVAL = 100;
 
 unsigned long lastSendTime = 0;
 int32_t sum0 = 0;
@@ -39,12 +47,17 @@ int32_t sum1 = 0;
 uint32_t sampleCount = 0;
 
 // Fattore di conversione ADS1115 @ GAIN_ONE (±4.096 V)
-// 1 LSB = 0.125 mV = 0.000125 V
+// 1 LSB = 0.125 mV = 0.000125 V																					
 const float ADS_LSB = 0.000125f;
+
+// --- Temperatura ---
+float lastTemperature = -127.0;
+unsigned long lastTempRequest = 0;
+const unsigned long TEMP_INTERVAL = 250;   // chiediamo una nuova conversione ogni 250 ms
 
 void setup() {
   Serial.begin(115200);
-  while (!Serial && millis() < 2000);   // attende USB (utile su alcuni board)
+  while (!Serial && millis() < 2000);
 
   // I2C standard ESP32: SDA=21, SCL=22
   Wire.begin(21, 22);
@@ -61,8 +74,16 @@ void setup() {
     }
   }
 
+  sensors.begin();
+  sensors.setResolution(10);                 // ~188 ms
+  sensors.setWaitForConversion(false);       // non blocca mai
+
+  // Prima richiesta
+  sensors.requestTemperatures();
+  lastTempRequest = millis();
+
   delay(500);
-  Serial.println("ESP32 Air Meter ready (ADS1115 @ GAIN_ONE)");
+  Serial.println("ESP32 AirFlowTrace (AD1115 + DS18B20)");
 }
 
 /**
@@ -83,16 +104,28 @@ float mapVoltage(float voltage,float v_scale_min, float v_scale_max, float minVa
 }
 
 void loop() {
-  // --- Campionamento continuo ---
+  // Campionamento continuo ADS1115
   sum0 += ads.readADC_SingleEnded(0);   // A0 = Pressione
   sum1 += ads.readADC_SingleEnded(1);   // A1 = Portata
   sampleCount++;
 
-  // --- Controllo se è ora di trasmettere ---
+											   
   unsigned long now = millis();
+
+  // --- Gestione temperatura (ogni 250 ms) ---
+  if (now - lastTempRequest >= TEMP_INTERVAL) {
+    // 1. Leggo il risultato della conversione precedente
+    lastTemperature = sensors.getTempCByIndex(0)+1.8;//Aggiunta correzione manuale
+
+    // 2. Solo adesso richiedo una nuova conversione
+    sensors.requestTemperatures();
+    lastTempRequest = now;
+  }
+
+  // --- Invio dati ogni 100 ms ---
   if (now - lastSendTime >= SEND_INTERVAL) {
-    
-    // Protezione (nel caso sampleCount sia 0, anche se non dovrebbe succedere)
+	
+																			   
     if (sampleCount > 0) {
       float voltP = (sum0 / (float)sampleCount) * ADS_LSB;
       float voltF = (sum1 / (float)sampleCount) * ADS_LSB;
@@ -100,13 +133,14 @@ void loop() {
       float pressure = mapVoltage(voltP, V_SCALE_MIN_P, V_SCALE_MAX_P, PRESSURE_MIN, PRESSURE_MAX);
       float flow     = mapVoltage(voltF, V_SCALE_MIN_F, V_SCALE_MAX_F, FLOW_MIN, FLOW_MAX);
 
-      // Trasmissione CSV
-      Serial.printf("%lu,%.3f,%.2f,%.3f,%.3f\n",
+      // Trasmissione Seriale
+      Serial.printf("%lu,%.3f,%.2f,%.3f,%.3f,%.2f\n",
                     now,
                     pressure,
                     flow,
                     voltP,
-                    voltF);
+                    voltF,
+                    lastTemperature);
     }
 
     // Reset per il prossimo intervallo

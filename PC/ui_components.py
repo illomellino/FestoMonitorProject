@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
         self.flow_data = deque(maxlen=self.buffer_size)
         self.vp_data = deque(maxlen=self.buffer_size)
         self.vf_data = deque(maxlen=self.buffer_size)
+        self.temp_data = deque(maxlen=self.buffer_size)
 
         self.logging = False
         self.csv_file = None
@@ -48,10 +49,13 @@ class MainWindow(QMainWindow):
         self.last_sample_time = None
         self.debug_volt = False
         self.session_start = None   # datetime inizio log
+        self._temp_fault_shown = False  # evita spam status per -127
 
         self._build_ui()
 
-        self.plot_panel.set_data_refs(self.time_data, self.press_data, self.flow_data)
+        self.plot_panel.set_data_refs(
+            self.time_data, self.press_data, self.flow_data, self.temp_data
+        )
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.plot_panel.update_curves)
@@ -127,11 +131,14 @@ class MainWindow(QMainWindow):
         self.f_card, self.lbl_flow, self.lbl_vf = self._create_card(
             "PORTATA", "--- Nl/min", "#a6e3a1"
         )
+        self.temp_card, self.lbl_temp, _ = self._create_card(
+            "TEMPERATURA", "--- °C", "#f5c2e7", with_volt=False
+        )
         self.t_card, self.lbl_total, _ = self._create_card(
             "CONSUMO TOTALE", "0.0 Nl", "#f9e2af", with_volt=False
         )
 
-        for c in (self.p_card, self.f_card, self.t_card):
+        for c in (self.p_card, self.f_card, self.temp_card, self.t_card):
             values_layout.addWidget(c)
         layout.addLayout(values_layout)
 
@@ -144,16 +151,16 @@ class MainWindow(QMainWindow):
 
         raw_tab = QWidget()
         raw_layout = QVBoxLayout(raw_tab)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
             "Data/Ora", "Pressione (bar)", "Portata (Nl/min)",
-            "V_p (V)", "V_f (V)", "Totale (Nl)"
+            "Temp (°C)", "V_p (V)", "V_f (V)", "Totale (Nl)"
         ])
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.table.setColumnHidden(3, True)
-        self.table.setColumnHidden(4, True)
+        self.table.setColumnHidden(4, True)  # V_p
+        self.table.setColumnHidden(5, True)  # V_f
         raw_layout.addWidget(self.table)
         self.tabs.addTab(raw_tab, "Tabella")
 
@@ -211,8 +218,8 @@ class MainWindow(QMainWindow):
             self.lbl_vp.setVisible(self.debug_volt)
         if self.lbl_vf:
             self.lbl_vf.setVisible(self.debug_volt)
-        self.table.setColumnHidden(3, not self.debug_volt)
-        self.table.setColumnHidden(4, not self.debug_volt)
+        self.table.setColumnHidden(4, not self.debug_volt)  # V_p
+        self.table.setColumnHidden(5, not self.debug_volt)  # V_f
 
     # ------------------------------------------------------------------
     def refresh_ports(self):
@@ -250,14 +257,35 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Dati: monitor sempre, grafico solo se logging
     # ------------------------------------------------------------------
-    def on_data(self, t, pressure, flow, v_p, v_f):
+    def on_data(self, t, pressure, flow, v_p, v_f, temperature=-127.0):
         # Tensioni diagnostiche sempre aggiornate
         if self.lbl_vp:
             self.lbl_vp.setText(f"{v_p:.3f} V")
         if self.lbl_vf:
             self.lbl_vf.setText(f"{v_f:.3f} V")
 
-        # Fault numerici dal firmware ESP32:
+        # --- Temperatura: avviso non bloccante se sonda assente (-127) ---
+        temp_fault = (temperature <= -126.5)  # tipicamente -127.0
+        if temp_fault:
+            self.lbl_temp.setText("N/C")
+            self.lbl_temp.setStyleSheet(
+                "font-size:26px; font-weight:bold; color:#f38ba8; "
+                "background:transparent; border:none;"
+            )
+            if not self._temp_fault_shown:
+                self.status.showMessage(
+                    "⚠ Sonda temperatura non collegata (DS18B20 → -127)", 6000
+                )
+                self._temp_fault_shown = True
+        else:
+            self._temp_fault_shown = False
+            self.lbl_temp.setText(f"{temperature:.1f} °C")
+            self.lbl_temp.setStyleSheet(
+                "font-size:26px; font-weight:bold; color:#f5c2e7; "
+                "background:transparent; border:none;"
+            )
+
+        # Fault numerici dal firmware ESP32 (pressione / portata):
         #   -999 = cavo scollegato / segnale < 0.50 V
         #   -998 = overrange / segnale > 3.40 V
         fault_p = pressure < -900
@@ -270,7 +298,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage(msg, 5000)
             self.lbl_press.setText("FAULT" if fault_p else f"{pressure:.3f} bar")
             self.lbl_flow.setText("FAULT" if fault_f else f"{flow:.2f} Nl/min")
-            # Non registrare / non aggiornare grafico con valori di fault
+            # Non registrare / non aggiornare grafico con valori di fault P/F
             return
 
         # Valori live sempre (anche senza log)
@@ -291,6 +319,8 @@ class MainWindow(QMainWindow):
         self.flow_data.append(flow)
         self.vp_data.append(v_p)
         self.vf_data.append(v_f)
+        # Memorizziamo anche i valori di fault temperatura (così il grafico li mostra)
+        self.temp_data.append(temperature)
 
         self.lbl_total.setText(f"{self.total_volume:.1f} Nl")
 
@@ -299,8 +329,9 @@ class MainWindow(QMainWindow):
         row = self.table.rowCount()
         self.table.insertRow(row)
         ts_str = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        temp_str = "N/C" if temp_fault else f"{temperature:.2f}"
         for col, v in enumerate([
-            ts_str, f"{pressure:.4f}", f"{flow:.2f}",
+            ts_str, f"{pressure:.4f}", f"{flow:.2f}", temp_str,
             f"{v_p:.3f}", f"{v_f:.3f}", f"{self.total_volume:.2f}",
         ]):
             self.table.setItem(row, col, QTableWidgetItem(v))
@@ -309,6 +340,7 @@ class MainWindow(QMainWindow):
         if self.csv_writer:
             self.csv_writer.writerow([
                 ts_str, f"{pressure:.4f}", f"{flow:.3f}",
+                f"{temperature:.2f}" if not temp_fault else "-127.00",
                 f"{v_p:.3f}", f"{v_f:.3f}", f"{self.total_volume:.3f}",
             ])
 
@@ -344,7 +376,7 @@ class MainWindow(QMainWindow):
         self.csv_file = open(path, 'w', newline='', encoding='utf-8')
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow([
-            "timestamp", "pressure_bar", "flow_Nl_min",
+            "timestamp", "pressure_bar", "flow_Nl_min", "temperature_C",
             "V_pressure", "V_flow", "total_Nl"
         ])
 
@@ -375,12 +407,15 @@ class MainWindow(QMainWindow):
         self.flow_data.clear()
         self.vp_data.clear()
         self.vf_data.clear()
+        self.temp_data.clear()
         self.total_volume = 0.0
         self.last_sample_time = None
         self.session_start = None
         self.lbl_total.setText("0.0 Nl")
+        self.lbl_temp.setText("--- °C")
         self.table.setRowCount(0)
         self.plot_panel.clear_plot()
+        self._temp_fault_shown = False
 
     def reset_total(self):
         self.total_volume = 0.0
@@ -397,6 +432,7 @@ class MainWindow(QMainWindow):
             self.press_data,
             self.time_data,
             self.flow_data,
+            temp_data=self.temp_data,
             cursor_range=cursor_range,
         )
 
@@ -412,7 +448,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            times, presses, flows, vps, vfs = [], [], [], [], []
+            times, presses, flows, temps, vps, vfs = [], [], [], [], [], []
             with open(path, newline='', encoding='utf-8') as f:
                 reader = csv.DictReader(f)
                 for i, row in enumerate(reader):
@@ -443,6 +479,14 @@ class MainWindow(QMainWindow):
                         or 0
                     )
                     flows.append(flow_val)
+                    # Temperatura (compatibile con CSV vecchi senza colonna)
+                    temp_val = float(
+                        row.get('temperature_C')
+                        or row.get('temp_C')
+                        or row.get('temperature')
+                        or -127.0
+                    )
+                    temps.append(temp_val)
                     vps.append(float(row.get('V_pressure', 0) or row.get('V_p', 0) or 0))
                     vfs.append(float(row.get('V_flow', 0) or row.get('V_f', 0) or 0))
 
@@ -455,10 +499,11 @@ class MainWindow(QMainWindow):
             self.time_data = deque(times, maxlen=self.buffer_size)
             self.press_data = deque(presses, maxlen=self.buffer_size)
             self.flow_data = deque(flows, maxlen=self.buffer_size)
+            self.temp_data = deque(temps, maxlen=self.buffer_size)
             self.vp_data = deque(vps, maxlen=self.buffer_size)
             self.vf_data = deque(vfs, maxlen=self.buffer_size)
             self.plot_panel.set_data_refs(
-                self.time_data, self.press_data, self.flow_data
+                self.time_data, self.press_data, self.flow_data, self.temp_data
             )
 
             self.total_volume = 0.0
@@ -492,8 +537,9 @@ class MainWindow(QMainWindow):
                     )
                 except Exception:
                     ts_str = f"{times[i]:.1f}"
+                temp_str = "N/C" if temps[i] <= -126.5 else f"{temps[i]:.2f}"
                 for col, v in enumerate([
-                    ts_str, f"{presses[i]:.4f}", f"{flow:.2f}",
+                    ts_str, f"{presses[i]:.4f}", f"{flow:.2f}", temp_str,
                     f"{vps[i]:.3f}", f"{vfs[i]:.3f}", f"{running:.2f}",
                 ]):
                     self.table.setItem(row, col, QTableWidgetItem(v))
@@ -505,6 +551,10 @@ class MainWindow(QMainWindow):
             if presses:
                 self.lbl_press.setText(f"{presses[-1]:.3f} bar")
                 self.lbl_flow.setText(f"{flows[-1]:.2f} Nl/min")
+                if temps[-1] <= -126.5:
+                    self.lbl_temp.setText("N/C")
+                else:
+                    self.lbl_temp.setText(f"{temps[-1]:.1f} °C")
                 if self.lbl_vp:
                     self.lbl_vp.setText(f"{vps[-1]:.3f} V")
                 if self.lbl_vf:

@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Spec exe portabile one-file + icona + splash screen nativo istantaneo.
-# Metti icon.ico e splash.png nella stessa cartella di questo .spec (PC/)
+# Spec exe portabile one-file + icona + splash screen NATIVO (istantaneo).
+# Richiede tkinter installato nel Python usato per la build.
 #   pyinstaller --noconfirm --clean AirFlowTrace.spec
 
 import os
@@ -54,7 +54,7 @@ if SPLASH:
     size = os.path.getsize(SPLASH)
     print(f'[spec] SPLASH OK: {SPLASH}  ({size} bytes)')
 else:
-    print('[spec] NESSUN SPLASH SCREEN trovato (splash.png)!')
+    print('[spec] NESSUN SPLASH SCREEN trovato (splash.jpg)!')
     print('[spec] Cercati:', _SPLASH_CANDIDATES)
 print('=' * 50)
 
@@ -97,28 +97,32 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'scipy', 'IPython', 'jupyter'],
+    excludes=['matplotlib', 'scipy', 'IPython', 'jupyter'],  # NON escludere tkinter
     noarchive=False,
     optimize=0,
 )
 
 pyz = PYZ(a.pure)
 
-# Configurazione dello Splash Screen Nativo del bootloader (apparizione immediata)
+# ---------- Splash screen NATIVO del bootloader (appare SUBITO) ----------
 splash_target = None
 if SPLASH:
     splash_target = Splash(
         SPLASH,
         binaries=a.binaries,
         datas=a.datas,
-        text_pos=None,  # Nasconde il testo standard del bootloader per un design pulito
+        text_pos=(20, 20),          # posizione testo (x, y) dall'angolo in alto a sinistra
+        text_size=12,
+        text_color='white',
+        minify_script=True,
+        always_on_top=True,
     )
 
 exe = EXE(
     pyz,
     a.scripts,
-    splash_target,                                    # <-- Attiva lo splash screen nativo
-    splash_target.binaries if splash_target else [],  # <-- Dipendenze dello splash
+    splash_target if splash_target else [],
+    splash_target.binaries if splash_target else [],
     a.binaries,
     a.datas,
     [],

@@ -1,4 +1,7 @@
 from datetime import datetime
+import os
+import sys
+import subprocess
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox, QFileDialog
 
@@ -13,7 +16,6 @@ try:
     from reportlab.lib.units import mm
     REPORTLAB_AVAILABLE = True
 except ImportError as exc:
-    # Conserva il motivo reale: utile quando l'EXE viene eseguito su un altro PC.
     REPORTLAB_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
 
 
@@ -24,11 +26,26 @@ def _fmt_ts(ts):
         return str(ts)
 
 
+def _open_pdf(path: str):
+    """Apre il PDF con l'applicazione predefinita del sistema (compatibile ovunque)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)          # Windows
+        elif sys.platform == "darwin":
+            subprocess.run(["open", path], check=False)   # macOS
+        else:
+            subprocess.run(["xdg-open", path], check=False)  # Linux
+    except Exception:
+        # Non bloccare l'app se non riesce ad aprire
+        pass
+
+
 def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
-                        cursor_range=None):
+                        temp_data=None, cursor_range=None):
     """
     Report PDF B/N.
     Se cursor_range=(t_lo, t_hi) è fornito, filtra solo quell'intervallo.
+    temp_data: temperatura aria compressa (°C), opzionale.
     """
     if not REPORTLAB_AVAILABLE:
         dettaglio = REPORTLAB_IMPORT_ERROR or "Errore di importazione non disponibile."
@@ -48,6 +65,7 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
     p = np.array(press_data)
     t = np.array(time_data)
     f = np.array(flow_data)
+    temp = np.array(temp_data) if temp_data is not None else None
 
     interval_note = "Registrazione completa"
     if cursor_range is not None:
@@ -62,6 +80,8 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
         p = p[mask]
         t = t[mask]
         f = f[mask]
+        if temp is not None:
+            temp = temp[mask]
         interval_note = "Solo intervallo cursori C1–C2"
 
     path, _ = QFileDialog.getSaveFileName(
@@ -85,6 +105,13 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
         valid_f = f[f >= 0]
         if len(valid_f) == 0:
             valid_f = f
+
+        # --- Temperatura media per l'header (sempre definita) ---
+        temp_string = "N/A"
+        if temp is not None and len(temp) > 0:
+            t_valid = temp[temp > -126.5]
+            if len(t_valid) > 0:
+                temp_string = f"{np.mean(t_valid):.2f} °C"
 
         doc = SimpleDocTemplate(
             path, pagesize=A4,
@@ -115,12 +142,13 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
         ]
 
         header = [
-            ["Logger", "AirFlow (ESP32 + ADS1115)"],
-            ["Unità di misura", "Nl/min (DIN 1343)"],
+            ["Logger", "AirFlowTrace (ESP32 + ADS1115 + DS18B20)"],
+            ["Unità di misura", "Nl/min (DIN 1343) | °C"],
             ["Ambito report", interval_note],
             ["Inizio", _fmt_ts(t[0])],
             ["Fine", _fmt_ts(t[-1])],
             ["Durata", f"{duration:.1f} s"],
+            ["Temperatura Media", temp_string],
             ["Campioni", str(len(p))],
             ["Consumo totale", f"{total_nl:.2f} Nl"],
             ["Report generato", datetime.now().strftime("%d/%m/%Y %H:%M:%S")],
@@ -179,11 +207,45 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
         st_f = Table(stats_f, colWidths=[50 * mm, 40 * mm, 40 * mm, 44 * mm])
         st_f.setStyle(table_style)
         elements.append(st_f)
+        elements.append(Spacer(1, 12))
+
+        # --- Temperatura aria compressa ---
+        elements.append(Paragraph("Statistiche Temperatura", h2))
+        if temp is not None and len(temp) > 0:
+            t_valid = temp[temp > -126.5]
+            if len(t_valid) > 0:
+                stats_t = [
+                    ["Grandezza", "Minimo", "Massimo", "Media"],
+                    [
+                        "Temperatura (°C)",
+                        f"{np.min(t_valid):.2f}",
+                        f"{np.max(t_valid):.2f}",
+                        f"{np.mean(t_valid):.2f}",
+                    ],
+                ]
+                st_t = Table(stats_t, colWidths=[50 * mm, 40 * mm, 40 * mm, 44 * mm])
+                st_t.setStyle(table_style)
+                elements.append(st_t)
+                elements.append(Spacer(1, 8))
+            else:
+                elements.append(Paragraph(
+                    "Nessun dato temperatura valido (sonda DS18B20 non collegata o fault).",
+                    note_style
+                ))
+        else:
+            elements.append(Paragraph(
+                "Dati temperatura non presenti in questa registrazione.",
+                note_style
+            ))
 
         doc.build(elements)
+
+        # --- Anteprima automatica ---
+        _open_pdf(path)
+
         QMessageBox.information(
             parent_widget, "Report PDF",
-            f"Salvato correttamente in:\n{path}"
-        )
+            f"Salvato correttamente in:\n{path}\n\n"
+                    )
     except Exception as e:
         QMessageBox.critical(parent_widget, "Errore PDF", str(e))

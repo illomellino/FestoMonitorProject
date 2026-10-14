@@ -1,14 +1,25 @@
 @echo off
 cd /d "%~dp0"
 
+set PYTHON=C:\Users\loris\AppData\Local\Programs\Python\Python313\python.exe
+
 echo ========================================
 echo  Build AirFlowTrace.exe (portabile)
 echo ========================================
 echo Cartella: %CD%
+echo Python: %PYTHON%
 echo.
 
+echo === Verifica tkinter ===
+"%PYTHON%" -c "import tkinter; print('tkinter OK')"
+if errorlevel 1 (
+    echo ERRORE: tkinter non disponibile in questo Python
+    pause
+    exit /b 1
+)
+
 echo === Dipendenze ===
-python -m pip install -r requirements.txt
+"%PYTHON%" -m pip install -r requirements.txt
 if errorlevel 1 goto :err
 
 echo === Pulizia build precedente ===
@@ -16,7 +27,7 @@ if exist build rmdir /s /q build
 if exist dist\AirFlowTrace.exe del /f dist\AirFlowTrace.exe
 
 echo === Compilazione ===
-python -m PyInstaller --noconfirm --clean AirFlowTrace.spec
+"%PYTHON%" -m PyInstaller --noconfirm --clean AirFlowTrace.spec
 if errorlevel 1 goto :err
 
 if exist dist\AirFlowTrace.exe (

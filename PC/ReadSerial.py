@@ -4,7 +4,7 @@ import serial
 import serial.tools.list_ports
 
 class SerialWorker(QObject):
-    data_received = pyqtSignal(float, float, float, float, float)  # t, P, F, Vp, Vf
+    data_received = pyqtSignal(float, float, float, float, float, float)  # t, P, F, Vp, Vf, Temp
     error = pyqtSignal(str)
     status_msg = pyqtSignal(str)
 
@@ -73,7 +73,9 @@ class SerialWorker(QObject):
                         f = float(parts[2])
                         vp = float(parts[3])
                         vf = float(parts[4])
-                        self.data_received.emit(t, p, f, vp, vf)
+                        # Temperatura opzionale (compatibilità con firmware vecchio)
+                        temp = float(parts[5]) if len(parts) >= 6 else -127.0
+                        self.data_received.emit(t, p, f, vp, vf, temp)
                     except ValueError:
                         self.error.emit(f"Riga non valida: {line}")
             except Exception as e:
