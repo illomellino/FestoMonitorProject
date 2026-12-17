@@ -12,8 +12,11 @@ try:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
+    )
     from reportlab.lib.units import mm
+    from reportlab.graphics.shapes import Drawing, Group, Line, PolyLine, String
     REPORTLAB_AVAILABLE = True
 except ImportError as exc:
     REPORTLAB_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
@@ -24,6 +27,160 @@ def _fmt_ts(ts):
         return datetime.fromtimestamp(float(ts)).strftime("%d/%m/%Y %H:%M:%S")
     except Exception:
         return str(ts)
+
+
+def _nice_step(span, target=6):
+    """Passo arrotondato per le tacche degli assi del grafico."""
+    if span <= 0:
+        return 1.0
+    raw = span / target
+    mag = 10.0 ** np.floor(np.log10(raw))
+    for m in (1.0, 2.0, 2.5, 5.0, 10.0):
+        step = m * mag
+        if step >= raw:
+            return float(step)
+    return float(10.0 * mag)
+
+
+def _axis_format(step):
+    """Formato delle tacche, senza etichette duplicate."""
+    if step < 0.01:
+        return '%.3f'
+    if step < 0.1:
+        return '%.2f'
+    if step < 1:
+        return '%.1f'
+    return '%.0f'
+
+
+def _make_combined_chart(t, p, f, time_origin):
+    """Un solo grafico: Pressione (asse sinistro) e Portata (asse destro) sovrapposte."""
+    t = np.asarray(t, dtype=float)
+    p = np.asarray(p, dtype=float)
+    f = np.asarray(f, dtype=float)
+    if len(t) < 2:
+        return None
+
+    # Limita i punti disegnati: un'ora a 10 Hz sarebbero 36.000 punti
+    if len(t) > 600:
+        idx = np.linspace(0, len(t) - 1, 600).astype(int)
+        t, p, f = t[idx], p[idx], f[idx]
+
+    valid = f >= 0
+    if not np.any(valid):
+        return None
+
+    x = (t - t[0]) / 60.0
+    x_lo, x_hi = float(x.min()), float(x.max())
+    x_pad = max((x_hi - x_lo) * 0.02, 0.005)
+    x_min, x_max = max(0.0, x_lo - x_pad), x_hi + x_pad
+
+    p_lo, p_hi = float(p.min()), float(p.max())
+    p_pad = max((p_hi - p_lo) * 0.08, 0.001)
+    p_min, p_max = p_lo - p_pad, p_hi + p_pad
+
+    fv = f[valid]
+    f_lo, f_hi = float(fv.min()), float(fv.max())
+    f_pad = max((f_hi - f_lo) * 0.08, 0.1)
+    f_min, f_max = f_lo - f_pad, f_hi + f_pad
+
+    W, H = 174 * mm, 105 * mm
+    left, right, top, bottom = 26 * mm, 26 * mm, 14 * mm, 20 * mm
+    pw, ph = W - left - right, H - top - bottom
+    x0, y0 = left, bottom
+
+    def axis_title(text, x, y, color, clockwise=False):
+        """Titolo di asse ruotato, con unità di misura."""
+        g = Group()
+        g.add(String(0, 0, text, fontName='Helvetica-Bold', fontSize=9,
+                     fillColor=color, textAnchor='middle'))
+        a = -90 if clockwise else 90
+        rad = np.deg2rad(a)
+        cos_a, sin_a = float(np.cos(rad)), float(np.sin(rad))
+        g.transform = (cos_a, sin_a, -sin_a, cos_a, x, y)
+        return g
+
+    def sx(v):
+        return x0 + (v - x_min) / (x_max - x_min) * pw
+
+    def sy(v, lo, hi):
+        return y0 + (v - lo) / (hi - lo) * ph
+
+    def fmt_time(v):
+        try:
+            return datetime.fromtimestamp(time_origin + v * 60.0).strftime("%H:%M:%S")
+        except Exception:
+            return f"{v:.2f}"
+
+    d = Drawing(W, H)
+    grid = colors.HexColor('#d9d9d9')
+    blue = colors.HexColor('#1a56db')
+    green = colors.HexColor('#15803d')
+
+    # Griglia + orari sull'asse X
+    x_step = _nice_step(x_max - x_min)
+    v = np.ceil(x_min / x_step) * x_step
+    while v <= x_max + 1e-9:
+        gx = sx(v)
+        d.add(Line(gx, y0, gx, y0 + ph, strokeColor=grid, strokeWidth=0.4))
+        d.add(String(gx, y0 - 5 * mm, fmt_time(v), fontName='Helvetica',
+                     fontSize=8, textAnchor='middle'))
+        v += x_step
+
+    # Griglia + tacche asse sinistro (pressione)
+    p_step = _nice_step(p_max - p_min)
+    v = np.ceil(p_min / p_step) * p_step
+    while v <= p_max + 1e-9:
+        gy = sy(v, p_min, p_max)
+        d.add(Line(x0, gy, x0 + pw, gy, strokeColor=grid, strokeWidth=0.4))
+        d.add(String(x0 - 3 * mm, gy, _axis_format(p_step) % v,
+                     fontName='Helvetica', fontSize=8, textAnchor='end'))
+        v += p_step
+
+    # Tacche asse destro (portata)
+    f_step = _nice_step(f_max - f_min)
+    v = np.ceil(f_min / f_step) * f_step
+    while v <= f_max + 1e-9:
+        gy = sy(v, f_min, f_max)
+        d.add(Line(x0 + pw, gy, x0 + pw + 1.5 * mm, gy,
+                   strokeColor=colors.black, strokeWidth=0.5))
+        d.add(String(x0 + pw + 3 * mm, gy, _axis_format(f_step) % v,
+                     fontName='Helvetica', fontSize=8, textAnchor='start'))
+        v += f_step
+
+    # Assi
+    d.add(Line(x0, y0, x0 + pw, y0, strokeColor=colors.black, strokeWidth=0.6))
+    d.add(Line(x0, y0, x0, y0 + ph, strokeColor=colors.black, strokeWidth=0.6))
+    d.add(Line(x0 + pw, y0, x0 + pw, y0 + ph, strokeColor=colors.black, strokeWidth=0.6))
+
+    # Titoli degli assi con unità di misura (come nell'app)
+    d.add(axis_title("Pressione (bar)", 7 * mm, y0 + ph / 2, blue))
+    d.add(axis_title("Portata (Nl/min)", W - 7 * mm, y0 + ph / 2, green,
+                     clockwise=True))
+    d.add(String(W / 2, 3 * mm, "Data / Ora", fontName='Helvetica-Bold',
+                 fontSize=9, fillColor=colors.black, textAnchor='middle'))
+
+    # Curve sovrapposte
+    d.add(PolyLine(
+        points=[(sx(x[i]), sy(p[i], p_min, p_max)) for i in range(len(x))],
+        strokeColor=blue, strokeWidth=1.5, fillColor=None
+    ))
+    d.add(PolyLine(
+        points=[(sx(x[i]), sy(f[i], f_min, f_max)) for i in range(len(x)) if valid[i]],
+        strokeColor=green, strokeWidth=1.5, fillColor=None
+    ))
+
+    # Legenda
+    ly = y0 + ph - 4 * mm
+    lx = x0 + 3 * mm
+    d.add(Line(lx, ly, lx + 7 * mm, ly, strokeColor=blue, strokeWidth=1.5))
+    d.add(String(lx + 8.5 * mm, ly - 1 * mm, "Pressione (bar)",
+                 fontName='Helvetica', fontSize=8, fillColor=blue))
+    lx2 = lx + 55 * mm
+    d.add(Line(lx2, ly, lx2 + 7 * mm, ly, strokeColor=green, strokeWidth=1.5))
+    d.add(String(lx2 + 8.5 * mm, ly - 1 * mm, "Portata (Nl/min)",
+                 fontName='Helvetica', fontSize=8, fillColor=green))
+    return d
 
 
 def _open_pdf(path: str):
@@ -41,11 +198,13 @@ def _open_pdf(path: str):
 
 
 def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
-                        temp_data=None, cursor_range=None):
+                        temp_data=None, cursor_range=None,
+                        machine_model="", machine_serial=""):
     """
-    Report PDF B/N.
+    Report PDF.
     Se cursor_range=(t_lo, t_hi) è fornito, filtra solo quell'intervallo.
     temp_data: temperatura aria compressa (°C), opzionale.
+    machine_model / machine_serial: dati macchina inseriti dall'operatore.
     """
     if not REPORTLAB_AVAILABLE:
         dettaglio = REPORTLAB_IMPORT_ERROR or "Errore di importazione non disponibile."
@@ -143,6 +302,8 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
 
         header = [
             ["Logger", "AirFlowTrace (ESP32 + ADS1115 + DS18B20)"],
+            ["Modello macchina", str(machine_model).strip() or "N/A"],
+            ["Matricola macchina", str(machine_serial).strip() or "N/A"],
             ["Unità di misura", "Nl/min (DIN 1343) | °C"],
             ["Ambito report", interval_note],
             ["Inizio", _fmt_ts(t[0])],
@@ -235,6 +396,19 @@ def generate_pdf_report(parent_widget, press_data, time_data, flow_data,
         else:
             elements.append(Paragraph(
                 "Dati temperatura non presenti in questa registrazione.",
+                note_style
+            ))
+
+        # --- Grafico unico: Pressione e Portata sovrapposte ---
+        # Pagina dedicata: l'impaginazione resta pulita.
+        # Se i cursori sono attivi, t/p/f sono già limitati a C1–C2.
+        elements.append(PageBreak())
+        elements.append(Paragraph("Grafico della registrazione", h2))
+        chart = _make_combined_chart(t, p, f, float(t[0]))
+        if chart is not None:
+            elements.append(chart)
+            elements.append(Paragraph(
+                "Asse sinistro: Pressione (bar) — Asse destro: Portata (Nl/min)",
                 note_style
             ))
 

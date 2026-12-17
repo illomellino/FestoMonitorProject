@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QComboBox, QPushButton, QGroupBox, QFileDialog,
     QMessageBox, QStatusBar, QFrame, QTabWidget,
-    QTableWidget, QTableWidgetItem, QHeaderView
+    QTableWidget, QTableWidgetItem, QHeaderView, QLineEdit
 )
 from PyQt6.QtCore import QTimer, Qt
 
@@ -96,6 +96,22 @@ class MainWindow(QMainWindow):
         ser_layout.addWidget(self.btn_debug)
 
         layout.addWidget(ser_box)
+
+        # ===== RIGA 1b: Dati macchina =====
+        machine_box = QGroupBox("Dati macchina")
+        machine_layout = QHBoxLayout(machine_box)
+
+        machine_layout.addWidget(QLabel("Modello macchina:"))
+        self.edit_modello = QLineEdit()
+        self.edit_modello.setPlaceholderText("es. modello della macchina")
+        machine_layout.addWidget(self.edit_modello, stretch=1)
+
+        machine_layout.addWidget(QLabel("Matricola macchina:"))
+        self.edit_matricola = QLineEdit()
+        self.edit_matricola.setPlaceholderText("numero di serie")
+        machine_layout.addWidget(self.edit_matricola, stretch=1)
+
+        layout.addWidget(machine_box)
 
         # ===== RIGA 2: Comandi registrazione / plot =====
         cmd_box = QGroupBox("Registrazione e analisi")
@@ -434,6 +450,8 @@ class MainWindow(QMainWindow):
             self.flow_data,
             temp_data=self.temp_data,
             cursor_range=cursor_range,
+            machine_model=self.edit_modello.text(),
+            machine_serial=self.edit_matricola.text(),
         )
 
     # ------------------------------------------------------------------
